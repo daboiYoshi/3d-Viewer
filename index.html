@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Viewer</title>
+    <style>
+        :root { --primary: #6366f1; --bg: #2d2d2d; --panel: #1e1e1e; --text: #e0e0e0; --border: #444; }
+        body { margin: 0; font-family: 'Inter', 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+        #ui-panel { width: 320px; background: var(--panel); padding: 20px; border-right: 1px solid var(--border); z-index: 10; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+        h2 { margin: 0; font-size: 1rem; letter-spacing: 1px; color: var(--primary); border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+        .upload-area { border: 2px dashed var(--border); padding: 15px; text-align: center; border-radius: 6px; cursor: pointer; transition: 0.2s; background: #252525; }
+        .upload-area:hover { border-color: var(--primary); background: #2a2a2a; }
+        input[type="file"] { display: none; }
+        .control-group { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+        .row { display: flex; align-items: center; justify-content: space-between; font-size: 0.85rem; }
+        .btn { background: var(--primary); color: white; border: none; padding: 10px; border-radius: 4px; cursor: pointer; font-weight: 600; width: 100%; margin-top: 5px; }
+        .btn:hover { filter: brightness(1.1); }
+        #viewer-container { flex-grow: 1; position: relative; background: radial-gradient(circle, #3a3a3a 0%, #2d2d2d 100%); }
+        #loading-overlay { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); display: none; background: rgba(0,0,0,0.8); padding: 20px; border-radius: 8px; z-index: 100; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h2>3D Viewer</h2>
+        
+        <label class="upload-area">
+            <span>IMPORT MODEL<br><small>STL, OBJ, GLB, 3MF</small></span>
+            <input type="file" id="file-input" accept=".stl,.obj,.ply,.3mf,.glb,.gltf">
+        </label>
+
+        <div class="control-group">
+            <div class="row"><strong>Gizmo Active</strong><input type="checkbox" id="gizmo-toggle"></div>
+            <div class="row"><span>Rotate Mode</span><input type="checkbox" id="rotate-mode"></div>
+            <div class="row"><span>Enable Snapping</span><input type="checkbox" id="snap-toggle"></div>
+        </div>
+
+        <div class="control-group">
+            <div class="row"><label>Model Color</label><input type="color" id="color-picker" value="#6366f1"></div>
+            <div class="row"><label>Wireframe</label><input type="checkbox" id="wireframe-toggle"></div>
+            <div class="row"><label>X-Ray</label><input type="range" id="opacity-slider" min="0.1" max="1" step="0.1" value="1"></div>
+        </div>
+
+        <div class="control-group">
+            <div class="row"><label>Inertia</label><input type="checkbox" id="inertia-toggle" checked></div>
+            <div class="row"><label>Auto-Rotate</label><input type="checkbox" id="auto-rotate"></div>
+            <div class="row"><label>Show Grid</label><input type="checkbox" id="grid-toggle" checked></div>
+        </div>
+
+        <button class="btn" id="screenshot-btn">EXPORT RENDER</button>
+        <div id="model-info" style="font-size: 0.7rem; opacity: 0.6; margin-top: auto; color: #6366f1;">System Ready.</div>
+    </div>
+
+    <div id="viewer-container">
+        <div id="loading-overlay">Parsing Geometry...</div>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { TransformControls } from 'three/addons/controls/TransformControls.js';
+        import { ViewHelper } from 'three/addons/helpers/ViewHelper.js';
+        import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+        import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+        let scene, camera, renderer, orbitControls, transformControls, currentModel, gridHelper, viewHelper;
+        const container = document.getElementById('viewer-container');
+
+        init();
+        animate();
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x2d2d2d);
+
+            camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 5000);
+            camera.position.set(12, 12, 12);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.autoClear = false;
+            container.appendChild(renderer.domElement);
+
+            // Lighting
+            const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 3);
+            scene.add(hemiLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 2);
+            dirLight.position.set(10, 20, 10);
+            scene.add(dirLight);
+
+            // Better, Larger Grid
+            gridHelper = new THREE.GridHelper(50, 50, 0x6366f1, 0x333333);
+            scene.add(gridHelper);
+
+            orbitControls = new OrbitControls(camera, renderer.domElement);
+            orbitControls.enableDamping = true;
+
+            viewHelper = new ViewHelper(camera, renderer.domElement);
+
+            transformControls = new TransformControls(camera, renderer.domElement);
+            transformControls.addEventListener('dragging-changed', (e) => orbitControls.enabled = !e.value);
+            scene.add(transformControls);
+
+            window.addEventListener('resize', onWindowResize);
+            renderer.domElement.addEventListener('pointerup', (e) => viewHelper.handleClick(e));
+        }
+
+        document.getElementById('file-input').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            const ext = file.name.split('.').pop().toLowerCase();
+            document.getElementById('loading-overlay').style.display = 'block';
+            
+            reader.onload = (event) => {
+                let loader;
+                if (ext === 'stl') loader = new STLLoader();
+                else if (ext === 'obj') loader = new OBJLoader();
+                else if (ext === 'glb' || ext === 'gltf') loader = new GLTFLoader();
+                
+                if (ext === 'glb' || ext === 'gltf') {
+                    loader.parse(event.target.result, '', (gltf) => { setupModel(gltf.scene); });
+                } else {
+                    const res = loader.parse(event.target.result);
+                    setupModel(res.isBufferGeometry ? new THREE.Mesh(res, new THREE.MeshStandardMaterial()) : res);
+                }
+                document.getElementById('loading-overlay').style.display = 'none';
+            };
+            if (ext === 'obj') reader.readAsText(file); else reader.readAsArrayBuffer(file);
+        });
+
+        function setupModel(object) {
+            if (currentModel) { transformControls.detach(); scene.remove(currentModel); }
+            
+            currentModel = object;
+            
+            // 1. Calculate Bounding Box
+            const box = new THREE.Box3().setFromObject(currentModel);
+            const size = box.getSize(new THREE.Vector3());
+            const center = box.getCenter(new THREE.Vector3());
+            
+            // 2. Normalize Scale (Make the largest side 5 units)
+            const maxDim = Math.max(size.x, size.y, size.z);
+            const scaleFactor = 5 / maxDim;
+            currentModel.scale.setScalar(scaleFactor);
+
+            // 3. Center and Ground Position
+            currentModel.position.x = -center.x * scaleFactor;
+            currentModel.position.z = -center.z * scaleFactor;
+            currentModel.position.y = -box.min.y * scaleFactor; 
+
+            scene.add(currentModel);
+            
+            // 4. Reset View
+            orbitControls.reset();
+            camera.position.set(10, 10, 10);
+            orbitControls.update();
+
+            applyMaterialProperties();
+            if (document.getElementById('gizmo-toggle').checked) transformControls.attach(currentModel);
+            
+            document.getElementById('model-info').innerText = `Auto-Scaled: ${scaleFactor.toFixed(4)}x`;
+        }
+
+        function applyMaterialProperties() {
+            if (!currentModel) return;
+            const color = document.getElementById('color-picker').value;
+            const wire = document.getElementById('wireframe-toggle').checked;
+            const opac = parseFloat(document.getElementById('opacity-slider').value);
+            currentModel.traverse((child) => {
+                if (child.isMesh) {
+                    child.material.color.set(color);
+                    child.material.wireframe = wire;
+                    child.material.transparent = opac < 1;
+                    child.material.opacity = opac;
+                }
+            });
+        }
+
+        // --- Controls ---
+        document.getElementById('gizmo-toggle').addEventListener('change', (e) => {
+            if (currentModel) e.target.checked ? transformControls.attach(currentModel) : transformControls.detach();
+        });
+
+        document.getElementById('rotate-mode').addEventListener('change', (e) => {
+            transformControls.setMode(e.target.checked ? "rotate" : "translate");
+        });
+
+        document.getElementById('snap-toggle').addEventListener('change', (e) => {
+            if (e.target.checked) {
+                transformControls.setTranslationSnap(0.5);
+                transformControls.setRotationSnap(THREE.MathUtils.degToRad(45));
+            } else {
+                transformControls.setTranslationSnap(null);
+                transformControls.setRotationSnap(null);
+            }
+        });
+
+        document.getElementById('inertia-toggle').addEventListener('change', (e) => orbitControls.enableDamping = e.target.checked);
+        document.getElementById('color-picker').addEventListener('input', applyMaterialProperties);
+        document.getElementById('wireframe-toggle').addEventListener('change', applyMaterialProperties);
+        document.getElementById('opacity-slider').addEventListener('input', applyMaterialProperties);
+        document.getElementById('grid-toggle').addEventListener('change', (e) => gridHelper.visible = e.target.checked);
+
+        document.getElementById('screenshot-btn').addEventListener('click', () => {
+            const wasVisible = transformControls.visible;
+            transformControls.visible = false;
+            renderer.render(scene, camera);
+            const link = document.createElement('a');
+            link.download = 'render.png';
+            link.href = renderer.domElement.toDataURL();
+            link.click();
+            transformControls.visible = wasVisible;
+        });
+
+        function onWindowResize() {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            orbitControls.autoRotate = document.getElementById('auto-rotate').checked;
+            orbitControls.update();
+            renderer.clear();
+            renderer.render(scene, camera);
+            viewHelper.render(renderer);
+        }
+    </script>
+</body>
+</html>
